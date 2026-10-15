@@ -307,8 +307,8 @@ const SpecularButton = ({
         probe.fillStyle = '#000000';
         probe.fillStyle = value;
         probe.fillRect(0, 0, 1, 1);
-        const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
-        rgb = [r / 255, g / 255, b / 255];
+        const px = probe.getImageData(0, 0, 1, 1).data;
+        rgb = [px[0] / 255, px[1] / 255, px[2] / 255];
       }
       colors.set(value, rgb);
       return rgb;
