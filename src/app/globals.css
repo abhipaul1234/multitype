@@ -1,0 +1,398 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@keyframes graffiti-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.5) rotate(-10deg);
+  }
+  30% {
+    opacity: 1;
+    transform: scale(1.2) rotate(5deg);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(0.9) rotate(-3deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.5) rotate(0deg);
+  }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+:root {
+  --foreground-rgb: 255, 255, 255;
+  --background-start-rgb: 10, 10, 20;
+  --background-end-rgb: 5, 5, 15;
+
+  /* Design tokens */
+  --color-primary: #6366f1;
+  --color-primary-glow: rgba(99, 102, 241, 0.4);
+  --color-accent: #a855f7;
+  --color-accent-glow: rgba(168, 85, 247, 0.4);
+  --color-success: #22d3ee;
+  --color-danger: #f43f5e;
+  --color-surface: rgba(255, 255, 255, 0.04);
+  --color-surface-hover: rgba(255, 255, 255, 0.08);
+  --color-border: rgba(255, 255, 255, 0.08);
+}
+
+* {
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+}
+
+html,
+body {
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+
+body {
+  color: rgb(var(--foreground-rgb));
+  background: linear-gradient(
+    135deg,
+    rgb(var(--background-start-rgb)) 0%,
+    rgb(var(--background-end-rgb)) 100%
+  );
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  min-height: 100vh;
+}
+
+/* Smooth scrolling */
+html {
+  scroll-behavior: smooth;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-primary);
+  border-radius: 3px;
+}
+
+/* Glow utility */
+.glow-primary {
+  box-shadow: 0 0 20px var(--color-primary-glow), 0 0 40px var(--color-primary-glow);
+}
+
+.glow-accent {
+  box-shadow: 0 0 20px var(--color-accent-glow), 0 0 40px var(--color-accent-glow);
+}
+
+/* Glass morphism */
+.glass {
+  background: var(--color-surface);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--color-border);
+}
+
+/* Text gradient */
+.text-gradient {
+  background: linear-gradient(135deg, var(--color-primary), var(--color-accent));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+/* Pulse animation */
+@keyframes pulse-glow {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-8px); }
+}
+
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in-up {
+  animation: fade-in-up 0.6s ease-out forwards;
+}
+
+.animate-float {
+  animation: float 3s ease-in-out infinite;
+}
+
+/* Safelist: hover:bg-white/6 hover:bg-white/8 (used in NavBar) */
+.hover\:bg-white\/6:hover  { background-color: rgba(255,255,255,0.06); }
+.hover\:bg-white\/8:hover  { background-color: rgba(255,255,255,0.08); }
+
+/* Dropdown fade-in */
+@keyframes dropdown-in {
+  from { opacity: 0; transform: translateY(-6px) translateX(-50%); }
+  to   { opacity: 1; transform: translateY(0)    translateX(-50%); }
+}
+
+.animate-dropdown {
+  animation: dropdown-in 0.18s ease-out forwards;
+}
+
+/* Graffiti Victory Animation */
+@keyframes graffiti-pop {
+  0% {
+    transform: scale(0.5) rotate(-10deg);
+    opacity: 0;
+    filter: blur(10px);
+  }
+  20% {
+    transform: scale(1.1) rotate(5deg);
+    opacity: 1;
+    filter: blur(0px);
+  }
+  30% {
+    transform: scale(1) rotate(0deg);
+  }
+  80% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+    filter: blur(0px);
+  }
+  100% {
+    transform: scale(1.5);
+    opacity: 0;
+    filter: blur(20px);
+  }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Homepage loading screen (HomeLoader.tsx)
+   Adapted from the supplied loader; letters re-timed for "multitype".
+   ───────────────────────────────────────────────────────────── */
+.kf-loader-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 120px;
+  width: auto;
+  margin: 2rem;
+
+  font-size: 1.6em;
+  font-weight: 600;
+  user-select: none;
+  color: #fff;
+
+  scale: 2;
+}
+
+.kf-loader {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 100%;
+  z-index: 1;
+
+  background-color: transparent;
+  -webkit-mask: repeating-linear-gradient(
+    90deg,
+    transparent 0,
+    transparent 6px,
+    black 7px,
+    black 8px
+  );
+  mask: repeating-linear-gradient(
+    90deg,
+    transparent 0,
+    transparent 6px,
+    black 7px,
+    black 8px
+  );
+}
+
+.kf-loader::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+
+  background-image:
+    radial-gradient(circle at 50% 50%, #ff0 0%, transparent 50%),
+    radial-gradient(circle at 45% 45%, #f00 0%, transparent 45%),
+    radial-gradient(circle at 55% 55%, #0ff 0%, transparent 45%),
+    radial-gradient(circle at 45% 55%, #0f0 0%, transparent 45%),
+    radial-gradient(circle at 55% 45%, #00f 0%, transparent 45%);
+  -webkit-mask: radial-gradient(
+    circle at 50% 50%,
+    transparent 0%,
+    transparent 10%,
+    black 25%
+  );
+  mask: radial-gradient(
+    circle at 50% 50%,
+    transparent 0%,
+    transparent 10%,
+    black 25%
+  );
+  animation:
+    kf-transform-animation 2s infinite alternate,
+    kf-opacity-animation 4s infinite;
+  animation-timing-function: cubic-bezier(0.6, 0.8, 0.5, 1);
+}
+
+@keyframes kf-transform-animation {
+  0%   { transform: translate(-55%); }
+  100% { transform: translate(55%); }
+}
+
+@keyframes kf-opacity-animation {
+  0%, 100% { opacity: 0; }
+  15%      { opacity: 1; }
+  65%      { opacity: 0; }
+}
+
+.kf-loader-letter {
+  display: inline-block;
+  opacity: 0;
+  animation: kf-loader-letter-anim 4s infinite linear;
+  z-index: 2;
+}
+
+.kf-loader-letter:nth-child(1) { animation-delay: 0.1s; }
+.kf-loader-letter:nth-child(2) { animation-delay: 0.205s; }
+.kf-loader-letter:nth-child(3) { animation-delay: 0.31s; }
+.kf-loader-letter:nth-child(4) { animation-delay: 0.415s; }
+.kf-loader-letter:nth-child(5) { animation-delay: 0.521s; }
+.kf-loader-letter:nth-child(6) { animation-delay: 0.626s; }
+.kf-loader-letter:nth-child(7) { animation-delay: 0.731s; }
+.kf-loader-letter:nth-child(8) { animation-delay: 0.836s; }
+.kf-loader-letter:nth-child(9) { animation-delay: 0.941s; }
+
+@keyframes kf-loader-letter-anim {
+  0%   { opacity: 0; }
+  5%   { opacity: 1; text-shadow: 0 0 4px #fff; transform: scale(1.1) translateY(-2px); }
+  20%  { opacity: 0.2; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kf-loader::after { animation: none; }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Create Room loading screen (CreateRoomLoader.tsx)
+   Styles from the supplied loader, scoped under .kf-room-loader.
+   ───────────────────────────────────────────────────────────── */
+.kf-room-loader #svg-global {
+  zoom: 1.2;
+  overflow: visible;
+}
+
+@keyframes kf-fade-particles {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.5; }
+}
+
+@keyframes kf-float-up {
+  0%   { transform: translateY(0); opacity: 0; }
+  10%  { opacity: 1; }
+  100% { transform: translateY(-40px); opacity: 0; }
+}
+
+@keyframes kf-bounce-lines {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-3px); }
+}
+
+.kf-room-loader #particles {
+  animation: kf-fade-particles 5s infinite alternate;
+}
+
+.kf-room-loader .particle {
+  animation: kf-float-up linear infinite;
+}
+
+.kf-room-loader .p1 { animation-duration: 2.2s; animation-delay: 0s; }
+.kf-room-loader .p2 { animation-duration: 2.5s; animation-delay: 0.3s; }
+.kf-room-loader .p3 { animation-duration: 2s;   animation-delay: 0.6s; }
+.kf-room-loader .p4 { animation-duration: 2.8s; animation-delay: 0.2s; }
+.kf-room-loader .p5 { animation-duration: 2.3s; animation-delay: 0.4s; }
+.kf-room-loader .p6 { animation-duration: 3s;   animation-delay: 0.1s; }
+.kf-room-loader .p7 { animation-duration: 2.1s; animation-delay: 0.5s; }
+.kf-room-loader .p8 { animation-duration: 2.6s; animation-delay: 0.2s; }
+.kf-room-loader .p9 { animation-duration: 2.4s; animation-delay: 0.3s; }
+
+.kf-room-loader #line-v1,
+.kf-room-loader #line-v2,
+.kf-room-loader #node-server,
+.kf-room-loader #panel-rigth,
+.kf-room-loader #reflectores,
+.kf-room-loader #particles {
+  animation: kf-bounce-lines 3s ease-in-out infinite alternate;
+}
+
+.kf-room-loader #line-v2 {
+  animation-delay: 0.2s;
+}
+
+.kf-room-loader #node-server,
+.kf-room-loader #panel-rigth,
+.kf-room-loader #reflectores,
+.kf-room-loader #particles {
+  animation-delay: 0.4s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kf-room-loader * { animation: none !important; }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Results: graffiti victory overlay (MatchResults.tsx, 2s, non-blocking)
+   ───────────────────────────────────────────────────────────── */
+@keyframes kf-graffiti-slam {
+  0%   { opacity: 0; transform: scale(2.4) rotate(-14deg); filter: blur(12px); }
+  14%  { opacity: 1; transform: scale(0.92) rotate(-6deg); filter: blur(0); }
+  22%  { transform: scale(1.06) rotate(-4deg); }
+  30%  { transform: scale(1) rotate(-5deg); }
+  82%  { opacity: 1; transform: scale(1.03) rotate(-5deg); }
+  100% { opacity: 0; transform: scale(1.12) rotate(-5deg); }
+}
+@keyframes kf-graffiti-splat {
+  0%   { opacity: 0; transform: scale(0); }
+  18%  { opacity: 0.9; transform: scale(1.1); }
+  80%  { opacity: 0.8; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.05); }
+}
+@keyframes kf-graffiti-drip {
+  0%   { transform: scaleY(0); }
+  45%  { transform: scaleY(1); }
+  100% { transform: scaleY(1); }
+}
+@keyframes kf-graffiti-fade {
+  0%, 80% { opacity: 1; }
+  100%    { opacity: 0; }
+}

@@ -1,0 +1,101 @@
+1v1 AUTHENTICATION PROBLEM REPORT
+================================
+
+Current status
+--------------
+The /1v1 room flow still returns "Not authenticated" from the Supabase RPC.
+No code is being changed as part of creating this report.
+
+What was reproduced
+-------------------
+The local app was opened at http://127.0.0.1:3000/1v1.
+
+1. A visitor without an existing session selected Create Room.
+2. Anonymous Supabase sign-in succeeded: the page changed from "Create Room"
+   to "Create Room (as Guest)", confirming that a guest session was created
+   and reflected in the browser UI.
+3. The subsequent create_1v1_room RPC returned "Not authenticated".
+
+This demonstrates that the remaining error happens after the browser session
+has been established, rather than being caused solely by stale React user
+state or an unavailable anonymous sign-in provider.
+
+Root cause identified
+----------------------
+The Prompt 4 PostgreSQL functions read identity directly from these legacy
+request settings:
+
+  current_setting('request.jwt.claim.sub', true)
+  current_setting('request.jwt.claim.is_anonymous', true)
+
+These reads are used in the functions below. In the reproduced request, the
+direct subject setting resolves to NULL, causing the functions to raise
+"Not authenticated" even though the browser has a valid Supabase session.
+
+The supported Supabase database helpers are:
+
+  auth.uid()                              -- authenticated user UUID
+  auth.jwt() ->> 'is_anonymous'           -- anonymous-user JWT claim
+
+Required database-side fix
+--------------------------
+Apply this migration to the configured Supabase project:
+
+  supabase/migrations/20260907000002_fix_1v1_rpc_jwt_claims.sql
+
+It recompiles the deployed functions to use auth.uid() and auth.jwt() while
+preserving SECURITY DEFINER, existing grants, validation, and RLS policies.
+It does not add public policies, accept client-supplied IDs, or use a
+service-role key.
+
+Files changed before this report
+--------------------------------
+
+1. src/lib/supabase/client.ts
+   - Added an explicit module-level browser Supabase client singleton.
+   - Purpose: ensure every React render and route uses one cookie-backed Auth
+     client and one consistent auth subscription/session store.
+
+2. src/app/1v1/page.tsx
+   - Changed Create/Join to resolve getSession() immediately before an RPC.
+   - Calls signInAnonymously() only when no access token exists.
+   - Verifies the resulting session with getUser() before invoking an RPC.
+   - React user state is now display state only; it does not decide whether
+     the RPC is authenticated.
+   - Shows a clear Supabase configuration message when anonymous sign-ins are
+     disabled.
+
+3. src/app/1v1/lobby/[id]/page.tsx
+   - Verifies the recovered session and user before loading the lobby.
+   - Subscribes to auth-state changes so refresh/reconnect and sign-out are
+     handled consistently.
+
+4. src/middleware.ts
+   - Preserves Supabase-refreshed session cookies when middleware redirects.
+
+5. supabase/migrations/20260907000001_lobby_rpcs.sql
+   - Updated the source migration for new environments to use auth.uid() and
+     auth.jwt() rather than direct request.jwt.claim settings.
+
+6. supabase/migrations/20260907000002_fix_1v1_rpc_jwt_claims.sql
+   - New migration that repairs the already-deployed Prompt 4 functions:
+       public.is_match_participant(UUID)
+       public.create_1v1_room(TEXT, TEXT)
+       public.join_1v1_room(TEXT, TEXT)
+       public.set_player_ready(UUID, BOOLEAN)
+       public.leave_1v1_room(UUID)
+       public.lobby_heartbeat(UUID)
+       public.cleanup_stale_players(UUID)
+
+What must be verified after applying the migration
+---------------------------------------------------
+
+1. Logged-in Create Room
+2. Logged-in Join Room
+3. Guest Create Room
+4. Guest Join Room
+5. Logged-in refresh
+6. Guest refresh/reconnect
+7. Explicit guest Leave, which must sign out the anonymous session
+
+Prompt 5 has not been started.

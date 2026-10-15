@@ -1,0 +1,198 @@
+# Problem 2 — Unresolved 1v1 Winner/Draw Bug
+
+## 1. Current Problem
+
+The 1v1 gameplay is now working correctly.
+Confirmed working:
+- Two players can join the same room.
+- Countdown works.
+- Match starts correctly.
+- Both players can type.
+- Typing input works.
+- Timer works.
+- Passage rendering is stable.
+- No previous flickering issue is occurring.
+- Live opponent WPM/accuracy/progress synchronization works.
+- Both players reach the Results screen after the match ends.
+
+However, there is now one critical unresolved problem:
+> **The Results screen always shows `DRAW` even when one player clearly has a higher Final Score and should win.**
+
+This has persisted through multiple attempts to fix the winner calculation.
+The current Final Score rule is:
+`Final Score = WPM × (Accuracy / 100)`
+
+Higher Final Score must win. Equal Final Score must produce a Draw. Progress is display-only and must not affect the winner.
+
+---
+
+## 2. What Has Already Been Implemented
+
+- **`submit_match_results` & `finalize_match_if_ready`:** Implemented in `20260907000004_match_results.sql`. It created the initial server-side architecture to accept WPM/Accuracy/Progress, record it to `match_players`, and finalize the match if all players had submitted. It initially used a WPM -> Accuracy -> Draw fallback rule.
+- **PostgreSQL decimal/NUMERIC calculation & 2-decimal Final Score rounding:** Implemented in `20260907000005_final_score_winner.sql`. It changed the winner determination rule to mathematically compute `ROUND((wpm * (accuracy / 100.0))::NUMERIC, 2)` instead of the previous rule. Intended to fix the rule mismatch, but the Draw problem remained.
+- **Match State 'countdown' to 'active' Fix:** Implemented in `20260907000006_match_active_fix.sql` and `page.tsx`. Added an explicit client-driven RPC to set the database match state to `active` when the timer expires. Intended to prevent `submit_match_results` from blocking completion due to "Match is not active or completed".
+- **Strict COALESCE NULL handling:** Implemented in `20260907000007_fix_winner_calculation.sql`. Rewrote the finalization check to absolutely guarantee no PostgreSQL `NULL` mathematical collapses (treating NULLs as `0`). Intended to fix the Draw problem by preventing silent calculation failures, but the Draw problem remained.
+- **Results screen:** Implemented in `MatchResults.tsx`. It pulls the `matches` and `match_players` rows using Supabase JS. It calculates the Final Score locally to match the database and displays the Winner / Loser / Draw based entirely on whether the `winner_player_id` matches the local user.
+
+---
+
+## 3. Diagnose the Current Winner/Draw Problem
+
+The issue occurs at the transition between `submit_match_results()` and `matches.status = completed`. 
+
+1. Both players successfully complete the match, and their metrics are persisted to `match_players` (this is confirmed because both players see accurate final opponent stats).
+2. `submit_match_results()` is fired.
+3. The match transitions to `completed` in the database, but `winner_player_id` remains `NULL`.
+4. The frontend fetches `matches.winner_player_id`, receives `NULL`, and correctly interprets this as a `DRAW`.
+
+The loss of the correct winner information happens exclusively inside the server-side `submit_match_results` / `finalize_match_if_ready` execution flow.
+
+---
+
+## 4. Investigate All Possible Failure Locations
+
+### A. Database Final Score Calculation
+The SQL `ROUND((COALESCE(v_p1.final_wpm, 0) * (COALESCE(v_p1.final_accuracy, 0) / 100.0))::NUMERIC, 2)` mathematically works. The actual values stored in `final_wpm` and `final_accuracy` are correct (verified by UI fetching them). The comparison uses the rounded `NUMERIC` values. 
+
+### B. `winner_player_id`
+`matches.winner_player_id` is successfully being retrieved by the frontend, but the database value is strictly `NULL`. The frontend logic `const isDraw = winnerId === null;` correctly evaluates to a Draw based on this.
+
+### C. `submit_match_results`
+Both players submit results (or at least one does). The idempotency works. The RPC invokes finalization immediately after saving metrics. 
+
+### D. Transaction / Race Condition
+The `FOR UPDATE` lock on the `matches` row strictly serializes `submit_match_results` executions. Player 1 executes, locks the match, updates their stats, and calls finalization. If Player 2 hasn't finished, finalization does nothing. Player 2 then gets the lock, updates their stats, and calls finalization, which then successfully detects both have finished. A race condition over the rows is mathematically impossible due to the locks.
+
+### E. Player Slot / Participant Mapping
+`player_slot = 1` and `player_slot = 2` are assigned deterministically in `create_1v1_room` and `join_1v1_room`. Unique indexes enforce this. The finalization correctly reads these slots.
+
+### F. Results Screen Logic
+`MatchResults.tsx` fetches `winner_player_id`. 
+`const amIWinner = !!me && winnerId === me.id;`
+`const isDraw = winnerId === null;`
+It relies entirely on the authoritative database field. It does not calculate its own winner.
+
+### G. Data Fetching / Realtime Synchronization
+The Results screen awaits a 500ms delay to ensure DB writes are committed before querying. Since both the local user's metrics and the opponent's metrics are successfully fetched in the same block, the database state is fully settled. Stale data is highly unlikely.
+
+### H. Guest/Auth Identity
+The issue is identical for two Guests. `auth.uid()` resolves correctly to their distinct anonymous guest IDs, and `player_slot` handles their roles safely.
+
+---
+
+## 5. Include Actual Relevant Code
+
+**`supabase/migrations/20260907000004_match_results.sql` (submit_match_results segment)**
+```sql
+    -- Lock match row
+    SELECT * INTO v_match FROM public.matches WHERE id = p_match_id FOR UPDATE;
+
+    IF v_match.status NOT IN ('active', 'completed') THEN
+        RAISE EXCEPTION 'Match is not active or completed. Current status: %', v_match.status;
+    END IF;
+    ...
+    PERFORM public.finalize_match_if_ready(p_match_id);
+```
+
+**`supabase/migrations/20260907000007_fix_winner_calculation.sql` (finalize_match_if_ready segment)**
+```sql
+    SELECT status INTO v_match_status FROM public.matches WHERE id = p_match_id;
+
+    IF v_match_status != 'active' THEN
+        RETURN;
+    END IF;
+    ...
+            IF v_p1_score > v_p2_score THEN
+                v_winner_id := v_p1.id;
+```
+
+**`src/components/1v1/MatchResults.tsx`**
+```tsx
+      const { data: matchData } = await supabase
+        .from('matches')
+        .select('winner_player_id')
+        .eq('id', matchId)
+        .single();
+        
+      if (matchData) setWinnerId(matchData.winner_player_id);
+      ...
+      const isDraw = winnerId === null;
+```
+
+---
+
+## 6. Include Database Migration History Relevant to This Bug
+
+- `20260907000004_match_results.sql`: Created `submit_match_results` and `finalize_match_if_ready`. **Status: Applied to Supabase.**
+- `20260907000005_final_score_winner.sql`: Modified `finalize_match_if_ready` to use the Final Score math. **Status: Applied to Supabase.**
+- `20260907000006_match_active_fix.sql`: Created `set_match_active` to explicitly unstick the match from the `countdown` phase. **Status: Applied to Supabase.**
+- `20260907000007_fix_winner_calculation.sql`: Rewrote `finalize_match_if_ready` with COALESCE to prevent NULL bugs. **Status: Applied to Supabase.**
+- `20260907000008_fix_submission_timing.sql`: Modifies both RPCs to accept the `countdown` status directly, fixing the underlying timing race condition where the client submits results before the `set_match_active` RPC completes. **Status: Exists locally, likely NOT applied yet.**
+
+---
+
+## 7. Include Actual Runtime Evidence
+
+**Runtime screenshot evidence:**
+- Left Window: "Guest YOU", Final Score: 0 (WPM 0, ACC 100%, PROG 0%). Opponent (Guest) Final Score: 44. Top title: DRAW.
+- Right Window: "Guest YOU", Final Score: 44 (WPM 50, ACC 88%, PROG 45%). Opponent (Guest) Final Score: 0. Top title: DRAW.
+
+This explicitly confirms the backend processed both players' submissions (the UI reads them directly from `match_players`), but resolved to a Draw despite `44 > 0`.
+
+---
+
+## 8. Create an Example Failure Scenario
+
+```text
+Player A (Left Window):
+WPM = 0
+Accuracy = 100
+Final Score = 0
+
+Player B (Right Window):
+WPM = 50
+Accuracy = 88
+Final Score = 44
+
+Expected:
+Player B wins
+
+Actual:
+DRAW
+```
+
+---
+
+## 9. Identify Possible Manual Intervention
+
+### Manual Supabase Checks Required
+- Check if migration `20260907000008_fix_submission_timing.sql` was executed in the Supabase SQL Editor.
+- Run a read-only query on `matches` where `id = <match_id>` to manually inspect `status` and `winner_player_id`.
+- Check the exact `started_at` timestamp vs `ended_at` timestamp in `matches` to see how fast the match transitioned.
+
+---
+
+## 10. Current Diagnosis
+
+### Confirmed Facts
+- Both players successfully write their final metrics to `match_players`.
+- The UI properly fetches these metrics from the database.
+- `winner_player_id` is genuinely `NULL` in the database, causing the UI to accurately fall back to the `isDraw = true` state.
+
+### Suspected Causes
+- **The State Timing Race Condition:** `finalize_match_if_ready` has an early return guard: `IF v_match_status != 'active' THEN RETURN;`. If the match status in the database is still `'countdown'` at the exact moment the players submit their results (because the `set_match_active` RPC from the client hasn't been fully processed/committed yet), the finalization function silently aborts. 
+- Because it aborts, the score comparison code `IF v_p1_score > v_p2_score` **never actually executes**.
+
+### Most Likely Failure Point
+The early return guard in `finalize_match_if_ready` and `submit_match_results` checking for strict `'active'` states.
+
+### Evidence Supporting It
+The frontend allows typing the exact second the countdown hits 0. It fires `set_match_active` asynchronously. Sixty seconds later, it fires `submit_match_results`. If there's clock skew, the match may still mathematically be considered in "countdown" if the `set_match_active` RPC failed, was dropped, or arrived out of order. If the DB is stuck in `countdown`, and we force submissions to bypass it without fixing `finalize_match_if_ready` to *also* accept `countdown`, finalization skips.
+
+### Evidence Still Missing
+Whether migration `20260907000008_fix_submission_timing.sql` (which modifies the RPCs to accept both `active` and `countdown` states) was successfully applied to the database by the user.
+
+### Recommended Next Investigation
+1. Verify if migration `008` was applied.
+2. If applied, test the match again.
+3. If it still fails, temporarily modify `finalize_match_if_ready` to log `RAISE NOTICE` outputs or write to a debug table to trace its exact execution path.
