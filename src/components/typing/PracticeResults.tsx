@@ -210,9 +210,9 @@ function Row({ color, label, value, square }: { color: string; label: string; va
   );
 }
 
-function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
+function Stat({ label, value, sub, title }: { label: string; value: string; sub?: string; title?: string }) {
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col" title={title}>
       <span className="text-sm" style={{ color: '#646669' }}>{label}</span>
       <span className="whitespace-nowrap text-2xl font-bold leading-tight tabular-nums lg:text-3xl" style={{ color: YELLOW }}>{value}</span>
       {sub && <span className="text-xs" style={{ color: YELLOW, opacity: 0.8 }}>{sub}</span>}
@@ -233,11 +233,19 @@ export default function PracticeResults({ result, timed, onNewTest, onSwitchMode
     <div className="flex flex-col gap-6">
       <div className="grid grid-cols-1 gap-6 md:grid-cols-[130px_1fr]">
         <div className="flex gap-8 md:flex-col md:gap-4">
-          <div>
+          <div title={r.exact ? `${r.exact.wpm.toFixed(2)} wpm` : undefined}>
             <div className="text-2xl" style={{ color: '#646669' }}>wpm</div>
             <div className="text-6xl font-bold leading-none tabular-nums md:text-7xl" style={{ color: YELLOW }}>{r.wpm}</div>
           </div>
-          <div>
+          <div
+            title={
+              r.exact && r.keystrokes
+                ? `${r.exact.acc.toFixed(2)}%
+${r.keystrokes.correct} correct
+${r.keystrokes.incorrect} incorrect`
+                : undefined
+            }
+          >
             <div className="text-2xl" style={{ color: '#646669' }}>acc</div>
             <div className="text-6xl font-bold leading-none tabular-nums md:text-7xl" style={{ color: YELLOW }}>{r.accuracy}%</div>
           </div>
@@ -245,14 +253,26 @@ export default function PracticeResults({ result, timed, onNewTest, onSwitchMode
         <Chart series={r.series} />
       </div>
 
-      <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-5">
+      <div className="flex flex-wrap gap-x-12 gap-y-4">
         <Stat label="test type" value={r.testType} sub={r.testDetail} />
-        <Stat label="raw" value={String(r.raw)} />
-        <div title="correct / incorrect">
-          <Stat label="characters" value={`${r.correct}/${r.incorrect}`} />
+        <Stat label="raw" value={String(r.raw)} title={r.exact ? `${r.exact.raw.toFixed(2)} wpm` : undefined} />
+        <div title={r.extra !== undefined ? 'correct / incorrect / extra / missed' : 'correct / incorrect'}>
+          <Stat
+            label="characters"
+            value={r.extra !== undefined ? `${r.correct}/${r.incorrect}/${r.extra}/${r.missed ?? 0}` : `${r.correct}/${r.incorrect}`}
+          />
         </div>
-        <Stat label="consistency" value={`${r.consistency}%`} />
-        <Stat label="time" value={`${Math.round(r.time)}s`} />
+        <Stat
+          label="consistency"
+          value={`${r.consistency}%`}
+          title={r.exact ? `${r.exact.consistency}% (${r.exact.keyConsistency}% key)` : undefined}
+        />
+        <Stat
+          label="time"
+          value={`${Math.round(r.time)}s`}
+          sub={r.afkPercent ? `${r.afkPercent}% afk` : undefined}
+          title={r.exact ? `${r.exact.time}s` : undefined}
+        />
       </div>
 
       <div className="mt-1 flex justify-center gap-3">

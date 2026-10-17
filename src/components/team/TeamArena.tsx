@@ -1,12 +1,12 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { useTypingEngine } from '@/components/typing/useTypingEngine';
-import TypingTextRenderer from '@/components/typing/TypingTextRenderer';
+import MtTypingArea from '@/components/typing/practice/MtTypingArea';
+import { useMatchTyping, type LiveSnapshot } from '@/components/typing/practice/useMatchTyping';
+import type { MatchResultPayload } from '@/components/typing/practice/mtMatch';
 import LiveStatsBoard from '@/components/typing/LiveStatsBoard';
 import { getMatchText } from '@/components/typing/textSources';
-import type { TypingSnapshot } from '@/components/typing/typingUtils';
 import Avatar from '@/components/Avatar';
 import type { TeamPlayer, TeamSnapshot, TeamState } from './teamTypes';
 
@@ -36,14 +36,14 @@ export default function TeamArena({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [submitStatus, setSubmitStatus] = useState<string | null>(null);
-  const [remaining, setRemaining] = useState(durationSeconds);
   const submittedRef = useRef(false);
   const retriesRef = useRef(0);
 
-  const submit = useCallback(async (snap: TypingSnapshot) => {
+  // Practice scoring: headline numbers + the tallies they come from; the server re-computes and checks them.
+  const submit = useCallback(async (snap: MatchResultPayload) => {
     if (submittedRef.current) return;
     submittedRef.current = true;
-    sendSnapshot({ player_id: myPlayerId, wpm: snap.wpm, accuracy: snap.accuracy, progress: snap.progress });
+    sendSnapshot({ player_id: myPlayerId, wpm: Math.round(snap.wpm), accuracy: Math.floor(snap.accuracy), progress: snap.progress });
     setSubmitStatus('Submitting results…');
 
     const retry = (msg: string) => {
@@ -63,6 +63,7 @@ export default function TeamArena({
         p_wpm: snap.wpm,
         p_accuracy: snap.accuracy,
         p_progress: snap.progress,
+        p_stats: snap.stats,
       });
       if (rpcError) return retry(`Error: ${rpcError.message}. Retrying…`);
       if (data && data.ok === false) return retry('Syncing with the server clock…');
@@ -73,8 +74,18 @@ export default function TeamArena({
     }
   }, [matchId, myPlayerId, onState, sendSnapshot, supabase]);
 
-  const engineOptions = useMemo(() => ({ manualStartOnly: true, onFinish: submit }), [submit]);
-  const [{ phase }, store, engineActions] = useTypingEngine(passage, engineOptions);
+  // Practice typing engine, started at the synchronised match start.
+  const broadcast = useCallback(
+    (s: LiveSnapshot) => sendSnapshot({ player_id: myPlayerId, wpm: s.wpm, accuracy: s.accuracy, progress: s.progress }),
+    [myPlayerId, sendSnapshot],
+  );
+  const { areaRef, phase, remaining, store, handlers } = useMatchTyping({
+    passage,
+    startMs,
+    durationSeconds,
+    onResult: submit,
+    onSnapshot: broadcast,
+  });
 
   // Shared text from the persisted match identity.
   useEffect(() => {
@@ -83,7 +94,6 @@ export default function TeamArena({
       .then((text) => {
         if (!active) return;
         setPassage(text);
-        engineActions.reset(text);
         setLoading(false);
       })
       .catch(() => {
@@ -92,54 +102,17 @@ export default function TeamArena({
         setLoading(false);
       });
     return () => { active = false; };
-  }, [difficulty, passageKey, textSeed, durationSeconds, engineActions]);
-
-  // Authoritative start + round timer.
-  useEffect(() => {
-    if (!passage) return;
-    engineActions.startNow(startMs);
-    const t = setInterval(() => {
-      const left = Math.max(0, durationSeconds - Math.floor((Date.now() - startMs) / 1000));
-      setRemaining(left);
-      if (left === 0) {
-        clearInterval(t);
-        engineActions.forceFinish();
-      }
-    }, 250);
-    return () => clearInterval(t);
-  }, [passage, startMs, durationSeconds, engineActions]);
-
-  // Keyboard (local-first).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(e.code)) e.preventDefault();
-      if (phase === 'finished') return;
-      engineActions.onKey(e.key);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [engineActions, phase]);
-
-  // Throttled stats broadcast (max 4/s, never per keystroke).
-  useEffect(() => {
-    if (!passage || phase === 'finished') return;
-    let last = 0;
-    return store.subscribeStats((snap) => {
-      const now = Date.now();
-      if (now - last > 250) {
-        last = now;
-        sendSnapshot({ player_id: myPlayerId, wpm: snap.wpm, accuracy: snap.accuracy, progress: snap.progress });
-      }
-    });
-  }, [passage, phase, store, myPlayerId, sendSnapshot]);
+  }, [difficulty, passageKey, textSeed, durationSeconds]);
 
   if (loading) return <div className="animate-pulse text-sm font-bold uppercase tracking-widest text-white/50">Loading arena…</div>;
   if (error) return <div className="font-bold text-red-400">{error}</div>;
 
   return (
-    <div className="flex w-full max-w-5xl flex-col gap-5">
-      <OthersPanel others={others} subscribeSnapshots={subscribeSnapshots} />
+    <div className="flex w-full max-w-6xl flex-col gap-5">
+      {/* Hidden while typing (kept mounted so live snapshots keep flowing in) */}
+      <div className={phase === 'running' ? 'hidden' : ''}>
+        <OthersPanel others={others} subscribeSnapshots={subscribeSnapshots} />
+      </div>
 
       <div className="relative flex flex-col gap-3 overflow-hidden rounded-xl p-5" style={{ background: '#2c2e31' }}>
         {phase === 'finished' && (
@@ -161,8 +134,8 @@ export default function TeamArena({
         <LiveStatsBoard store={store} remainingSeconds={remaining} mode="timed" phase={phase} />
       </div>
 
-      <div className="relative cursor-text rounded-xl px-6 py-6">
-        <TypingTextRenderer passage={passage} store={store} finished={phase === 'finished'} />
+      <div className="relative cursor-text px-2 py-6">
+        <MtTypingArea ref={areaRef} onStart={handlers.onStart} onTick={handlers.onTick} onFinish={handlers.onFinish} />
       </div>
     </div>
   );

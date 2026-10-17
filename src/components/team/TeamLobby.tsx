@@ -14,8 +14,14 @@ interface Props {
   onRespondSwap: (requestId: string, accept: boolean) => void;
   onCancelSwap: (requestId: string) => void;
   onLeave: () => void;
+  /** Leave although Ready (allowed 30 s after pressing Ready). */
+  onEmergencyLeave: () => void;
   onForfeit: () => void;
+  /** Host only: put a player into a seat (swaps with its occupant). */
+  onHostMove: (playerId: string, team: TeamId, slot: number) => void;
 }
+
+const EMERGENCY_AFTER_S = 30;
 
 const TEAM_TONE: Record<TeamId, { border: string; bg: string; accent: string }> = {
   A: { border: 'rgba(226,183,20,0.35)', bg: 'rgba(226,183,20,0.06)', accent: '#e2b714' },
@@ -23,11 +29,22 @@ const TEAM_TONE: Record<TeamId, { border: string; bg: string; accent: string }> 
 };
 
 export default function TeamLobby({
-  state, busy, countdown, onReady, onRequestSwap, onRespondSwap, onCancelSwap, onLeave, onForfeit,
+  state, busy, countdown, onReady, onRequestSwap, onRespondSwap, onCancelSwap, onLeave, onEmergencyLeave, onForfeit, onHostMove,
 }: Props) {
   const { match, players, swaps } = state;
   const me = players.find((p) => p.is_me) ?? null;
   const [copied, setCopied] = useState<'code' | 'link' | null>(null);
+  // Host drag-and-drop: the dragged player and the seat currently hovered ("A-1").
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overKey, setOverKey] = useState<string | null>(null);
+  const hostCanMove = !!me?.is_host && match.status === 'waiting' && !busy;
+  const movingId = dragId;
+  const finishMove = (team: TeamId, slot: number) => {
+    const id = movingId;
+    setDragId(null);
+    setOverKey(null);
+    if (id && hostCanMove) onHostMove(id, team, slot);
+  };
 
   const seatsFor = (team: TeamId) => {
     // 2v2: A1 A2 / B1 B2. 1v2: A1 solo / B1 B2.
@@ -44,6 +61,8 @@ export default function TeamLobby({
   const allJoined = joined === match.capacity;
   const readyCount = players.filter((p) => p.ready).length;
   const inCountdown = match.status === 'countdown';
+  const iAmReady = !!me?.ready;
+  const emergencyOpen = iAmReady && !inCountdown && (me?.ready_age ?? 0) >= EMERGENCY_AFTER_S;
 
   const shareLink = typeof window !== 'undefined' ? `${window.location.origin}/2v2?code=${match.room_code}` : '';
 
@@ -74,12 +93,13 @@ export default function TeamLobby({
       {/* Leave / Forfeit sits top-left, where people instinctively look for it. */}
       <button
         type="button"
-        disabled={busy}
-        onClick={inCountdown ? onForfeit : onLeave}
+        disabled={busy || (iAmReady && !inCountdown && !emergencyOpen)}
+        onClick={inCountdown ? onForfeit : iAmReady ? onEmergencyLeave : onLeave}
+        title={iAmReady && !inCountdown && !emergencyOpen ? 'You are ready, so you cannot leave. An emergency exit unlocks 30 seconds after pressing Ready.' : undefined}
         className="fixed left-[84px] top-5 z-30 flex items-center gap-2 rounded-lg bg-red-400/10 px-4 py-2 text-xs font-bold text-red-400 transition-colors hover:bg-red-400/20 disabled:opacity-50 md:left-[204px]"
       >
         <MdExitToApp size={16} />
-        {inCountdown ? 'Forfeit' : 'Leave room'}
+        {inCountdown ? 'Forfeit' : iAmReady ? (emergencyOpen ? 'Emergency exit' : 'Ready — locked in') : 'Leave room'}
       </button>
 
       {/* Header + invite */}
@@ -111,6 +131,14 @@ export default function TeamLobby({
             ? `${readyCount}/${match.capacity} ready — the match starts when everyone is ready.`
             : `${joined}/${match.capacity} players joined — share the code to fill the room.`}
         </p>
+        {hostCanMove && joined > 1 && (
+          <p className="text-[11px] font-bold uppercase tracking-widest text-yellow-300/70">
+            Host: drag a player onto another seat to swap places (everyone must press Ready again)
+          </p>
+        )}
+        {(match.spectator_count ?? 0) > 0 && (
+          <p className="text-[11px] text-white/40">{match.spectator_count} watching</p>
+        )}
       </div>
 
       {/* Swap banners */}
@@ -149,27 +177,50 @@ export default function TeamLobby({
               {TEAM_NAME[team]}{match.mode === '1v2' && team === 'A' ? ' · Solo' : ''}
             </h2>
             <div className="flex flex-col gap-3">
-              {seatsFor(team).map((p, i) =>
-                p ? (
-                  <PlayerCard
-                    key={p.id}
-                    player={p}
-                    seat={i + 1}
-                    accent={TEAM_TONE[team].accent}
-                    canSwap={
-                      !!me && !p.is_me && p.team !== me.team && match.status === 'waiting' &&
-                      !involvedInSwap(me.id) && !involvedInSwap(p.id)
-                    }
-                    busy={busy}
-                    onSwap={() => onRequestSwap(p.id)}
-                  />
-                ) : (
-                  <div key={`empty-${team}-${i}`}
-                    className="flex min-h-[132px] items-center justify-center rounded-xl border border-dashed border-white/15 bg-black/30 text-xs font-bold uppercase tracking-widest text-white/35">
-                    Open slot — invite with code {match.room_code}
+              {seatsFor(team).map((p, i) => {
+                const slot = i + 1;
+                const key = `${team}-${slot}`;
+                const isOver = overKey === key && !!movingId && movingId !== p?.id;
+                const dragged = movingId ? players.find((x) => x.id === movingId) : null;
+                return (
+                  <div
+                    key={p ? p.id : `empty-${key}`}
+                    onDragOver={hostCanMove ? (e) => { if (movingId) { e.preventDefault(); setOverKey(key); } } : undefined}
+                    onDragLeave={hostCanMove ? () => setOverKey((k) => (k === key ? null : k)) : undefined}
+                    onDrop={hostCanMove ? (e) => { e.preventDefault(); finishMove(team, slot); } : undefined}
+                    className="relative rounded-xl transition"
+                    style={isOver ? { outline: `2px dashed ${TEAM_TONE[team].accent}`, outlineOffset: 3 } : undefined}
+                  >
+                    {p ? (
+                      <PlayerCard
+                        player={p}
+                        seat={slot}
+                        accent={TEAM_TONE[team].accent}
+                        canSwap={
+                          !!me && !p.is_me && p.team !== me.team && match.status === 'waiting' &&
+                          !me.ready && !p.ready && !involvedInSwap(me.id) && !involvedInSwap(p.id)
+                        }
+                        busy={busy}
+                        onSwap={() => onRequestSwap(p.id)}
+                        draggable={hostCanMove}
+                        onDragStart={() => setDragId(p.id)}
+                        onDragEnd={() => { setDragId(null); setOverKey(null); }}
+                      />
+                    ) : (
+                      <div className="flex min-h-[132px] items-center justify-center rounded-xl border border-dashed border-white/15 bg-black/30 text-xs font-bold uppercase tracking-widest text-white/35">
+                        Open slot — invite with code {match.room_code}
+                      </div>
+                    )}
+                    {isOver && dragged && (
+                      <div className="pointer-events-none absolute inset-x-0 bottom-2 flex justify-center">
+                        <span className="rounded-full bg-black/85 px-3 py-1 text-[11px] font-black uppercase tracking-widest" style={{ color: TEAM_TONE[team].accent }}>
+                          {p ? `Swap ${dragged.display_name} ⇄ ${p.display_name}` : `Move ${dragged.display_name} here`}
+                        </span>
+                      </div>
+                    )}
                   </div>
-                ),
-              )}
+                );
+              })}
             </div>
           </section>
         ))}
@@ -185,12 +236,13 @@ export default function TeamLobby({
       <div className="flex flex-wrap items-center justify-center gap-3">
         <button
           type="button"
-          disabled={busy || !me || inCountdown}
-          onClick={() => onReady(!me?.ready)}
-          className="rounded-xl px-8 py-3 text-sm font-black transition disabled:opacity-50"
-          style={{ background: me?.ready ? 'rgba(255,255,255,0.1)' : '#e2b714', color: me?.ready ? '#fff' : '#323437' }}
+          disabled={busy || !me || inCountdown || iAmReady}
+          onClick={() => onReady(true)}
+          title={iAmReady ? 'Ready cannot be withdrawn' : undefined}
+          className="rounded-xl px-8 py-3 text-sm font-black transition disabled:opacity-60"
+          style={{ background: iAmReady ? 'rgba(255,255,255,0.1)' : '#e2b714', color: iAmReady ? '#fff' : '#323437' }}
         >
-          {me?.ready ? 'Not ready' : 'Ready'}
+          {iAmReady ? 'Ready ✓' : 'Ready'}
         </button>
       </div>
     </div>
@@ -198,13 +250,17 @@ export default function TeamLobby({
 }
 
 function PlayerCard({
-  player, seat, accent, canSwap, busy, onSwap,
+  player, seat, accent, canSwap, busy, onSwap, draggable, onDragStart, onDragEnd,
 }: {
   player: TeamPlayer; seat: number; accent: string; canSwap: boolean; busy: boolean; onSwap: () => void;
+  draggable?: boolean; onDragStart?: () => void; onDragEnd?: () => void;
 }) {
   return (
     <div
-      className="flex min-h-[132px] flex-col justify-between rounded-xl border bg-black/60 p-4"
+      draggable={draggable}
+      onDragStart={draggable ? (e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', player.id); onDragStart?.(); } : undefined}
+      onDragEnd={draggable ? onDragEnd : undefined}
+      className={`flex min-h-[132px] flex-col justify-between rounded-xl border bg-black/60 p-4 ${draggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
       style={{ borderColor: player.is_me ? accent : 'rgba(255,255,255,0.1)' }}
     >
       <div className="flex items-start justify-between gap-2">

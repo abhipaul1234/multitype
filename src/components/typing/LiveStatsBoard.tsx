@@ -9,8 +9,11 @@
 import React, { useEffect, useState } from 'react';
 import type { TypingEngineStore } from './useTypingEngine';
 
+/** Only these two members are used, so any live store (old engine or the Practice-style match typing) works. */
+type LiveStore = Pick<TypingEngineStore, 'getStats' | 'subscribeStats'>;
+
 interface Props {
-  store: TypingEngineStore;
+  store: LiveStore;
   /** Remaining seconds for timed mode; undefined means passage mode */
   remainingSeconds?: number;
   mode: 'timed' | 'passage';

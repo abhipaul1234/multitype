@@ -12,6 +12,8 @@ export interface TeamPlayer {
   avatar_seed?: string | null;
   is_host: boolean;
   ready: boolean;
+  /** Seconds since Ready was pressed (null when not ready). Unlocks the emergency exit at 30. */
+  ready_age?: number | null;
   forfeited: boolean;
   left_results: boolean;
   connected: boolean;
@@ -48,6 +50,7 @@ export interface TeamMatch {
   end_reason: 'completed' | 'forfeit' | 'timeout' | null;
   rematch_match_id: string | null;
   capacity: number;
+  spectator_count?: number;
 }
 
 export interface TeamState {

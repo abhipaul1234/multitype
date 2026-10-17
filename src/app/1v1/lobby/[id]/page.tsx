@@ -92,6 +92,14 @@ function LobbyRoom({ matchId }: { matchId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [forfeiting, setForfeiting] = useState(false);
+  // 1-second tick while in the lobby so the emergency-exit countdown (30 s after Ready) can unlock.
+  const [, setLobbyTick] = useState(0);
+  const lobbyStatus = match?.status;
+  useEffect(() => {
+    if (lobbyStatus !== 'waiting' && lobbyStatus !== 'ready') return;
+    const t = setInterval(() => setLobbyTick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [lobbyStatus]);
   const [, setTick] = useState(0);
   
   // Countdown state
@@ -482,10 +490,14 @@ function LobbyRoom({ matchId }: { matchId: string }) {
     }
   };
 
-  const handleLeaveRoom = async () => {
+  const handleLeaveRoom = async (emergency = false) => {
     try {
-      // Call leave RPC
-      await supabase.rpc('leave_1v1_room', { p_match_id: matchId });
+      // Call leave RPC. A Ready player cannot leave normally (the server refuses): stay in the room.
+      const { error: leaveError } = await supabase.rpc('leave_1v1_room', { p_match_id: matchId, p_emergency: emergency });
+      if (leaveError) {
+        alert(leaveError.message);
+        return;
+      }
       
       // Notify opponent
       channelRef.current?.send({
@@ -544,7 +556,7 @@ function LobbyRoom({ matchId }: { matchId: string }) {
         <div className="flex flex-col items-center gap-4">
           <MdOutlineErrorOutline size={40} className="text-red-400" />
           <p className="text-white/60">This room has been cancelled.</p>
-          <button onClick={handleLeaveRoom} className="text-indigo-400 hover:underline">
+          <button onClick={() => void handleLeaveRoom()} className="text-indigo-400 hover:underline">
             Return to 1v1 Menu
           </button>
         </div>
@@ -598,7 +610,7 @@ function LobbyRoom({ matchId }: { matchId: string }) {
           </button>
         </div>
 
-        <div className="relative z-10 w-full px-6 flex justify-center mt-12">
+        <div className="relative z-10 w-full px-6 flex justify-center items-center min-h-[calc(100vh-10rem)]">
           {channel && myPlayer && match.started_at && (match.difficulty === 'easy' ? match.text_seed != null : !!match.passage_key) ? (
             <MatchArena 
               supabase={supabase}
@@ -627,6 +639,7 @@ function LobbyRoom({ matchId }: { matchId: string }) {
 
   const me = players.find(p => p.user_id === user?.id || p.guest_id === user?.id);
   const myReady = !!me?.ready_at;
+  const emergencyOpen = myReady && !!me?.ready_at && Date.now() - Date.parse(me.ready_at) >= 30000;
 
   const player1 = players.find(p => p.player_slot === 1);
   const player2 = players.find(p => p.player_slot === 2);
@@ -646,12 +659,15 @@ function LobbyRoom({ matchId }: { matchId: string }) {
       <div className="absolute top-0 left-0 w-full p-6 flex justify-between items-center z-20">
         {/* Leave / Forfeit sits top-left (where people instinctively look for it). */}
         <button
-          onClick={match.status === 'countdown' ? handleForfeit : handleLeaveRoom}
-          disabled={forfeiting}
+          onClick={match.status === 'countdown' ? handleForfeit : () => void handleLeaveRoom(myReady)}
+          disabled={forfeiting || (myReady && match.status !== 'countdown' && !emergencyOpen)}
+          title={myReady && match.status !== 'countdown' && !emergencyOpen ? 'You are ready, so you cannot leave. An emergency exit unlocks 30 seconds after pressing Ready.' : undefined}
           className="relative z-[60] flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold text-red-400 bg-red-400/10 hover:bg-red-400/20 transition-colors disabled:opacity-50"
         >
           <MdExitToApp size={16} />
-          {match.status === 'countdown' ? (forfeiting ? 'Forfeiting...' : 'Forfeit') : 'Leave Room'}
+          {match.status === 'countdown'
+            ? (forfeiting ? 'Forfeiting...' : 'Forfeit')
+            : myReady ? (emergencyOpen ? 'Emergency exit' : 'Ready — locked in') : 'Leave Room'}
         </button>
 
         <div className="flex items-center gap-4">
@@ -711,6 +727,8 @@ function LobbyRoom({ matchId }: { matchId: string }) {
         <div className="flex flex-col items-center gap-4">
           <button
             onClick={handleToggleReady}
+            disabled={myReady}
+            title={myReady ? 'Ready cannot be withdrawn' : undefined}
             className="px-12 py-4 rounded-2xl font-black uppercase tracking-widest text-sm transition-all"
             style={{
               background: myReady ? 'rgba(34, 197, 94, 0.2)' : 'linear-gradient(135deg, #6366f1, #a855f7)',

@@ -32,6 +32,9 @@ export default function TeamRoom({ matchId }: { matchId: string }) {
   const listenersRef = useRef(new Set<(s: TeamSnapshot) => void>());
   const offsetRef = useRef<number | null>(null); // serverNow - localNow
   const lastKeyRef = useRef('');
+  const stateRef = useRef<TeamState | null>(null);
+  const mountedRef = useRef(true);
+  const leftRef = useRef(false);
 
   const applyState = useCallback((s: TeamState) => {
     const off = Date.parse(s.server_now) - Date.now();
@@ -39,6 +42,7 @@ export default function TeamRoom({ matchId }: { matchId: string }) {
     const key = JSON.stringify({ m: s.match, p: s.players, w: s.swaps, me: s.me });
     if (key !== lastKeyRef.current) {
       lastKeyRef.current = key;
+      stateRef.current = s;
       setState(s);
     }
   }, []);
@@ -55,6 +59,25 @@ export default function TeamRoom({ matchId }: { matchId: string }) {
   const hint = useCallback(() => {
     void channelRef.current?.send({ type: 'broadcast', event: 'team_changed', payload: {} });
   }, []);
+
+  // Leaving the lobby page without pressing Leave (sidebar link, browser Back) frees the seat right away, so that starting
+  // or joining another room is not refused afterwards. Skipped while Ready (the server refuses it anyway) and when the page
+  // only remounts (React Strict Mode / fast refresh): the leave is deferred and cancelled by the remount.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      setTimeout(() => {
+        if (mountedRef.current || leftRef.current) return;
+        const s = stateRef.current;
+        const me = s?.players.find((p) => p.is_me);
+        if (s && me && !me.ready && s.match.status === 'waiting') {
+          leftRef.current = true;
+          supabase.rpc('team_leave', { p_match_id: matchId }).then(() => undefined);
+        }
+      }, 400);
+    };
+  }, [supabase, matchId]);
 
   // Initial load + polling fallback
   useEffect(() => {
@@ -156,8 +179,13 @@ export default function TeamRoom({ matchId }: { matchId: string }) {
   const inArena =
     !!me && !!startMs && (match.status === 'active' || (match.status === 'countdown' && (msToStart as number) <= 0));
 
-  const leave = async () => {
-    await supabase.rpc('team_leave', { p_match_id: matchId });
+  const leave = async (emergency = false) => {
+    const { error } = await supabase.rpc('team_leave', { p_match_id: matchId, p_emergency: emergency });
+    if (error) {
+      setNotice(error.message); // e.g. Ready players cannot leave: stay in the room
+      return;
+    }
+    leftRef.current = true;
     hint();
     router.push('/2v2');
   };
@@ -195,7 +223,7 @@ export default function TeamRoom({ matchId }: { matchId: string }) {
               if (error) setNotice(error.message);
               else if (data?.match_id) router.push(`/2v2/lobby/${data.match_id}`);
             }}
-            onExit={leave}
+            onExit={() => void leave()}
           />
         </div>
       </Shell>
@@ -205,7 +233,7 @@ export default function TeamRoom({ matchId }: { matchId: string }) {
   if (inArena && me) {
     return (
       <Shell>
-        <div className="flex w-full justify-center px-4 py-8">
+        <div className="flex min-h-[calc(100vh-4rem)] w-full items-center justify-center px-4 py-8">
           <TeamArena
             supabase={supabase}
             matchId={matchId}
@@ -242,6 +270,9 @@ export default function TeamRoom({ matchId }: { matchId: string }) {
           onRespondSwap={(id, accept) => void act(() => supabase.rpc('team_respond_swap', { p_request_id: id, p_accept: accept }))}
           onCancelSwap={(id) => void act(() => supabase.rpc('team_cancel_swap', { p_request_id: id }))}
           onLeave={() => void leave()}
+          onEmergencyLeave={() => void leave(true)}
+          onHostMove={(playerId, team, slot) =>
+            void act(() => supabase.rpc('team_host_move', { p_match_id: matchId, p_player_id: playerId, p_team: team, p_slot: slot }))}
           onForfeit={forfeit}
         />
       </div>

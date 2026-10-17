@@ -40,6 +40,15 @@ export interface PracticeResultData {
   testType: string;
   testDetail: string;
   series: SeriesPoint[];
+  /** Monkeytype-style extras (see practice/mtStats.ts). Optional so older callers keep working. */
+  extra?: number;
+  missed?: number;
+  /** Unrounded values for tooltips: wpm / raw with 2 decimals, accuracy with 2 decimals. */
+  exact?: { wpm: number; raw: number; acc: number; consistency: number; keyConsistency: number; time: number };
+  /** Keystrokes behind the accuracy: correct / incorrect inputs. */
+  keystrokes?: { correct: number; incorrect: number };
+  /** Share of the test with no typing at all, in percent. */
+  afkPercent?: number;
 }
 
 /** Cumulative totals at time `t` (last event at or before it). */

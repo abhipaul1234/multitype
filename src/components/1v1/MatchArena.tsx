@@ -1,13 +1,13 @@
 'use client';
 
-import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { useTypingEngine } from '@/components/typing/useTypingEngine';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { serverTimeToLocalMs } from '@/lib/serverClock';
-import TypingTextRenderer from '@/components/typing/TypingTextRenderer';
+import MtTypingArea from '@/components/typing/practice/MtTypingArea';
+import { useMatchTyping, type LiveSnapshot } from '@/components/typing/practice/useMatchTyping';
+import type { MatchResultPayload } from '@/components/typing/practice/mtMatch';
 import LiveStatsBoard from '@/components/typing/LiveStatsBoard';
 import OpponentStatsBoard, { OpponentStatsBoardRef } from './OpponentStatsBoard';
 import Avatar from '@/components/Avatar';
-import { type TypingSnapshot } from '@/components/typing/typingUtils';
 import { getMatchText } from '@/components/typing/textSources';
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 
@@ -61,16 +61,15 @@ export default function MatchArena({
 
   const opponentRef = useRef<OpponentStatsBoardRef>(null);
 
-  const [remainingSeconds, setRemainingSeconds] = useState(MATCH_DURATION);
-  const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  
   // Guard to prevent multiple submissions
   const hasSubmittedRef = useRef(false);
   const retryCountRef = useRef(0);
 
 
   // 2. Result Submission logic
-  const submitFinalResult = useCallback(async (snap: TypingSnapshot) => {
+  // The result comes from the Practice scoring (headline numbers + the tallies they were computed from);
+  // the server re-computes WPM and accuracy from the tallies and refuses a result that does not follow from them.
+  const submitFinalResult = useCallback(async (snap: MatchResultPayload) => {
     if (hasSubmittedRef.current) return;
     hasSubmittedRef.current = true;
 
@@ -81,8 +80,8 @@ export default function MatchArena({
         event: 'gameplay_snapshot',
         payload: {
           player_id: myId,
-          wpm: snap.wpm,
-          accuracy: snap.accuracy,
+          wpm: Math.round(snap.wpm),
+          accuracy: Math.floor(snap.accuracy),
           progress: snap.progress,
         }
       });
@@ -94,7 +93,8 @@ export default function MatchArena({
         p_match_id: matchId,
         p_final_wpm: snap.wpm,
         p_final_accuracy: snap.accuracy,
-        p_final_progress: snap.progress
+        p_final_progress: snap.progress,
+        p_stats: snap.stats,
       });
 
       if (error) {
@@ -135,13 +135,23 @@ export default function MatchArena({
     }
   }, [channel, myId, matchId, supabase, onMatchCompleted]);
 
-  const engineOptions = React.useMemo(() => ({
-    manualStartOnly: true,
-    onFinish: submitFinalResult
-  }), [submitFinalResult]);
-
-  // 3. Typing Engine (Manual Start Only)
-  const [{ phase }, store, engineActions] = useTypingEngine(passage, engineOptions);
+  // 3. Practice typing engine, started at the synchronised match start (server start time on this browser's clock)
+  const startMs = useMemo(() => serverTimeToLocalMs(startedAt), [startedAt]);
+  const broadcastSnapshot = useCallback((s: LiveSnapshot) => {
+    // Throttled by the hook (every 250 ms), never per keystroke
+    channel.send({
+      type: 'broadcast',
+      event: 'gameplay_snapshot',
+      payload: { player_id: myId, wpm: s.wpm, accuracy: s.accuracy, progress: s.progress },
+    });
+  }, [channel, myId]);
+  const { areaRef, phase, remaining: remainingSeconds, store, handlers } = useMatchTyping({
+    passage,
+    startMs,
+    durationSeconds: MATCH_DURATION,
+    onResult: submitFinalResult,
+    onSnapshot: broadcastSnapshot,
+  });
 
   // 1. Load the match text from its persisted identity (paragraph key, or word-list seed)
   useEffect(() => {
@@ -150,7 +160,6 @@ export default function MatchArena({
       .then((text) => {
         if (!active) return;
         setPassage(text);
-        engineActions.reset(text);
         setLoading(false);
       })
       .catch((err) => {
@@ -163,7 +172,7 @@ export default function MatchArena({
     return () => {
       active = false;
     };
-  }, [passageKey, difficulty, textSeed, durationSeconds, engineActions]);
+  }, [passageKey, difficulty, textSeed, durationSeconds]);
 
   // 4. Opponent Broadcast Listener
   // The opponent id is read through a ref so this listener is registered ONCE per channel.
@@ -184,78 +193,6 @@ export default function MatchArena({
     // channel subscription is managed by parent
   }, [channel]);
 
-  // 5. Sync Engine Start & 60s Timer
-  useEffect(() => {
-    if (!passage) return;
-
-    // Server start time expressed on this browser's clock (offset measured against the database clock).
-    const startMs = serverTimeToLocalMs(startedAt);
-    
-    // Immediately start engine at authoritative time
-    engineActions.startNow(startMs);
-
-    // Sync timer UI and force finish at 60s
-    if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
-    
-    timerIntervalRef.current = setInterval(() => {
-      const now = Date.now();
-      const elapsedMs = now - startMs;
-      const left = Math.max(0, MATCH_DURATION - Math.floor(elapsedMs / 1000));
-      
-      setRemainingSeconds(left);
-
-      if (left === 0) {
-        if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
-        engineActions.forceFinish(); // this triggers onFinish -> submitFinalResult
-      }
-    }, 250);
-
-    return () => {
-      if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
-    };
-  }, [passage, startedAt, MATCH_DURATION, engineActions]);
-
-  // 6. Global Keydown
-  useEffect(() => {
-    const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(e.code)) e.preventDefault();
-      
-      // Block typing if finished
-      if (phase === 'finished') return;
-      
-      engineActions.onKey(e.key);
-    };
-    document.addEventListener('keydown', handleGlobalKeyDown);
-    return () => document.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [engineActions, phase]);
-
-  // 7. Throttled Broadcasting of Local State
-  useEffect(() => {
-    if (!passage || phase === 'finished') return;
-    
-    let lastSend = 0;
-    const unsub = store.subscribeStats((snap) => {
-      const now = Date.now();
-      // Throttle to max 4 times per second (250ms)
-      if (now - lastSend > 250) {
-        lastSend = now;
-        channel.send({
-          type: 'broadcast',
-          event: 'gameplay_snapshot',
-          payload: {
-            player_id: myId,
-            wpm: snap.wpm,
-            accuracy: snap.accuracy,
-            progress: snap.progress,
-          }
-        });
-      }
-    });
-
-    return unsub;
-  }, [passage, store, channel, myId, phase]);
-
   if (loading) {
     return <div className="text-white/50 text-sm font-bold uppercase tracking-widest animate-pulse">Loading Arena...</div>;
   }
@@ -265,10 +202,11 @@ export default function MatchArena({
   }
 
   return (
-    <div className="w-full max-w-5xl flex flex-col gap-6">
+    <div className="w-full max-w-6xl flex flex-col gap-6">
       
       {/* Opponent HUD (Top) */}
-      <div className="w-full max-w-2xl mx-auto">
+      {/* Hidden (kept mounted so broadcasts keep updating it) while the player is typing */}
+      <div className={`w-full max-w-2xl mx-auto ${phase === 'running' ? 'hidden' : ''}`}>
         {opponentInfo ? (
           <OpponentStatsBoard 
             ref={opponentRef}
@@ -314,14 +252,12 @@ export default function MatchArena({
         </div>
 
         {/* Typing Passage Area */}
-        <div
-          className="rounded-xl outline-none px-6 py-6 cursor-text relative"
-          style={{ background: 'transparent' }}
-        >
-          <TypingTextRenderer
-            passage={passage}
-            store={store}
-            finished={phase === 'finished'}
+        <div className="outline-none cursor-text relative px-2 py-6">
+          <MtTypingArea
+            ref={areaRef}
+            onStart={handlers.onStart}
+            onTick={handlers.onTick}
+            onFinish={handlers.onFinish}
           />
         </div>
 

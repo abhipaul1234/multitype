@@ -74,6 +74,7 @@ export default function TeamResults({ state, busy, onRematch, onExit }: Props) {
 
       <p className="max-w-xl text-center text-xs text-white/40">
         Individual score = WPM × (Accuracy ÷ 100). Progress is shown for reference and does not affect the result.
+        WPM and accuracy use the same formulas as Monkeytype (monkeytype.com), credited to its authors; the score above is this site&apos;s own.
       </p>
 
       <div className="flex gap-3">

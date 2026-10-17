@@ -35,7 +35,7 @@ export default function PracticePage() {
 
       {/* Main card */}
       <div
-        className="relative z-10 w-full max-w-4xl px-2 py-6"
+        className="relative z-10 w-full max-w-[1500px] px-2 py-6"
       >
         {/* Header */}
         <div className="practice-chrome flex items-center gap-2 mb-5">
