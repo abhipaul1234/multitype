@@ -510,6 +510,12 @@ function ScoreExplainer() {
         Higher Final Score wins. Progress is shown for reference but does not affect the Final Score.
       </p>
 
+      <p className="mt-3 text-center text-[11px] leading-relaxed text-white/40">
+        WPM (correct characters &divide; 5 per minute) and accuracy (correct keystrokes &divide; all keystrokes) are calculated
+        with the same formulas as Monkeytype, so a Practice score and a match score are directly comparable. Those formulas
+        are credited to Monkeytype (monkeytype.com); the Final Score above is this site&apos;s own tie-breaker.
+      </p>
+
       <ul className="mt-4 flex flex-col gap-1.5 border-t border-white/5 pt-3">
         {examples.map(([wpm, acc]) => (
           <li key={`${wpm}-${acc}`} className="flex items-center justify-between text-xs text-white/60">

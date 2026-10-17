@@ -1,0 +1,25 @@
+{
+  "source": "English Speller Database (SCOWL) https://github.com/en-wl/wordlist",
+  "release": "rel-2026.02.25",
+  "esdbSize": 70,
+  "spellings": [
+    "A",
+    "B",
+    "Z",
+    "C"
+  ],
+  "variantLevel": 3,
+  "options": [
+    "--deaccent",
+    "--wo-poses=abbr"
+  ],
+  "rawEntries": 171554,
+  "words": 166930,
+  "dropped": {
+    "initialism": 680,
+    "short": 597,
+    "shape": 0
+  },
+  "bytes": 1648251,
+  "sha256": "dd1d16daca5dbde55e076ca28b2834579190160373d18c7ca214345d3a4516e6"
+}

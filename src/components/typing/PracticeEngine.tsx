@@ -2,18 +2,21 @@
 
 /**
  * PracticeEngine.tsx
- * Wires together: passage loading, mode selection, typing engine, stats, result screen.
- * Handles the 60-second countdown for Timed Mode independently of the engine.
+ * Wires together: passage loading, mode selection, the Practice typing area, the countdown and the result screen.
  *
- * This component is the only "smart" layer — it knows about practice modes.
- * The underlying useTypingEngine knows nothing about modes.
+ * Practice uses its own word-based engine/view (./practice/*): the Monkeytype input model, glide caret and scoring formulas
+ * (see practice/mtStats.ts). The shared useTypingEngine / TypingTextRenderer are NOT used here any more; 1v1 and team battles
+ * still use them unchanged.
+ *
+ * This component is the only "smart" layer — it knows about practice modes (timed / passage, difficulty, Free Will).
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { fetchPassages, calcAccuracy, calcWpm } from './typingUtils';
+import { fetchPassages } from './typingUtils';
 import {
   DURATION_OPTIONS,
-  DEFAULT_DURATION,
+  DEFAULT_DIFFICULTY,
+  DEFAULT_MATCH_DURATION,
   easyLengthFor,
   generateEasyText,
   loadEasyVocab,
@@ -23,19 +26,17 @@ import {
   type Difficulty,
   type DurationSeconds,
 } from './textSources';
-import { useTypingEngine, type TypingEngineStore } from './useTypingEngine';
-import TypingTextRenderer from './TypingTextRenderer';
 import PracticeResults from './PracticeResults';
-import {
-  buildSeries,
-  consistencyOf,
-  type KeyEvent,
-  type PracticeResultData,
-} from './practiceStats';
-import { MdRestartAlt, MdTimer, MdMenuBook, MdErrorOutline } from 'react-icons/md';
+import MtTypingArea, { type MtTypingAreaApi } from './practice/MtTypingArea';
+import { toPracticeResult } from './practice/mtResult';
+import type { MtEventLog } from './practice/mtStats';
+import type { PracticeResultData } from './practiceStats';
+import { MdRestartAlt, MdTimer, MdMenuBook, MdErrorOutline, MdEdit } from 'react-icons/md';
+import FreeWillPractice from '../freewill/FreeWillPractice';
 
 export type PracticeMode = 'timed' | 'passage';
 
+type Phase = 'idle' | 'running' | 'finished';
 
 /** Fades the page chrome (sidebar, header, back link) via a body attribute read by practice/page.tsx CSS. */
 function setFocusMode(on: boolean) {
@@ -45,22 +46,7 @@ function setFocusMode(on: boolean) {
 }
 
 /** The only live element while typing: countdown (timed) or elapsed seconds (passage). */
-function TypingTimer({
-  store,
-  timed,
-  remaining,
-}: {
-  store: TypingEngineStore;
-  timed: boolean;
-  remaining: number;
-}) {
-  const [elapsed, setElapsed] = useState(store.getStats().elapsedSeconds);
-  useEffect(() => {
-    setElapsed(store.getStats().elapsedSeconds);
-    return store.subscribeStats((st) => setElapsed(st.elapsedSeconds));
-  }, [store]);
-  const value = timed ? Math.max(0, remaining) : elapsed;
-  const warn = timed && remaining <= 10;
+function TypingTimer({ value, warn }: { value: number; warn: boolean }) {
   return (
     <div
       className="h-10 text-3xl font-bold leading-10 tabular-nums"
@@ -71,38 +57,47 @@ function TypingTimer({
   );
 }
 
+/** Passage text -> display words (the Practice engine types word by word). */
+function toWords(text: string): string[] {
+  return text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+}
+
+/** Practice entry point: the classic passage modes, or Free Will (typing from your own mind). */
 export default function PracticeEngine() {
+  const [freeWill, setFreeWill] = useState(false);
+  if (freeWill) return <FreeWillPractice onExit={() => setFreeWill(false)} />;
+  return <ClassicPractice onSelectFreeWill={() => setFreeWill(true)} />;
+}
+
+function ClassicPractice({ onSelectFreeWill }: { onSelectFreeWill: () => void }) {
   // ── Passage state ──────────────────────────────────────────────────────────
   const [passages, setPassages] = useState<string[]>([]);
   const [passage, setPassage] = useState('');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  /** Bumped for every new test so the same text can be loaded again. */
+  const [testKey, setTestKey] = useState(0);
 
   // ── Mode state ─────────────────────────────────────────────────────────────
   const [mode, setMode] = useState<PracticeMode>('timed');
   const modeRef = useRef<PracticeMode>('timed');
 
   // ── Difficulty: Easy = random lowercase words, Hard = existing paragraphs ──
-  const [difficulty, setDifficulty] = useState<Difficulty>('hard');
-  const difficultyRef = useRef<Difficulty>('hard');
+  const [difficulty, setDifficulty] = useState<Difficulty>(DEFAULT_DIFFICULTY);
+  const difficultyRef = useRef<Difficulty>(DEFAULT_DIFFICULTY);
   const lastPassageIdx = useRef<number | null>(null);
 
-  // ── Timed-mode countdown (managed separately from the engine) ──────────────
-  const [duration, setDuration] = useState<DurationSeconds>(DEFAULT_DURATION);
-  const durationRef = useRef<DurationSeconds>(DEFAULT_DURATION);
-  const [remainingSeconds, setRemainingSeconds] = useState<number>(DEFAULT_DURATION);
-  const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const timerStartedRef = useRef(false);
+  // ── Timed-mode countdown (driven by the engine's drift-corrected clock) ────
+  const [duration, setDuration] = useState<DurationSeconds>(DEFAULT_MATCH_DURATION);
+  const durationRef = useRef<DurationSeconds>(DEFAULT_MATCH_DURATION);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(DEFAULT_MATCH_DURATION);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
-  // ── Typing engine ──────────────────────────────────────────────────────────
-  const [{ phase }, store, engineActions] = useTypingEngine(passage);
-
-  // ── Keystroke log for the result graph (observes the engine; never changes its behaviour) ──
-  const sessionRef = useRef<{ t0: number | null; events: KeyEvent[] }>({ t0: null, events: [] });
+  // ── Test phase / result ────────────────────────────────────────────────────
+  const [phase, setPhase] = useState<Phase>('idle');
   const [result, setResult] = useState<PracticeResultData | null>(null);
 
-  // ── Keyboard capture ───────────────────────────────────────────────────────
-  const containerRef = useRef<HTMLDivElement>(null);
+  const areaRef = useRef<MtTypingAreaApi>(null);
 
   // ── Load passages on mount ─────────────────────────────────────────────────
   useEffect(() => {
@@ -112,9 +107,16 @@ export default function PracticeEngine() {
         setPassages(list);
         const idx = pickPassageIndex(list.length, null);
         lastPassageIdx.current = idx;
-        const p = list[idx] ?? '';
-        setPassage(p);
-        engineActions.reset(p);
+        if (difficultyRef.current === 'easy') {
+          // Default difficulty is Easy: random words for the default round length.
+          return loadEasyVocab().then((vocab) => {
+            setPassage(generateEasyText(vocab, randomSeed(), easyLengthFor(durationRef.current)));
+            setTestKey((k) => k + 1);
+            setLoading(false);
+          });
+        }
+        setPassage(list[idx] ?? '');
+        setTestKey((k) => k + 1);
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -122,110 +124,42 @@ export default function PracticeEngine() {
         setLoadError(msg);
         setLoading(false);
       });
-  }, [engineActions]);
+  }, []);
 
-  // ── Start the 60s countdown when the engine transitions to 'running' ──────
+  // ── Hand the text to the typing area whenever a new test starts ───────────
   useEffect(() => {
-    if (modeRef.current !== 'timed') return;
-    if (phase === 'running' && !timerStartedRef.current) {
-      timerStartedRef.current = true;
-      setRemainingSeconds(durationRef.current);
-      countdownRef.current = setInterval(() => {
-        setRemainingSeconds((prev) => {
-          if (prev <= 1) {
-            clearInterval(countdownRef.current!);
-            engineActions.forceFinish();
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-    }
-    if (phase === 'finished') {
-      if (countdownRef.current) clearInterval(countdownRef.current);
-    }
-  }, [phase, engineActions]);
-
-  // ── Global keydown listener ───────────────────────────────────────────────
-  useEffect(() => {
-    const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      // Do not capture if typing in an input (e.g. if we add chat later)
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
-        return;
-      }
-      
-      // Prevent page scroll on Space/Arrow keys during typing
-      if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(e.code)) {
-        e.preventDefault();
-      }
-      const before = engineActions.getSnapshot();
-      engineActions.onKey(e.key);
-      const after = engineActions.getSnapshot();
-
-      // Record keystrokes that changed the totals (one entry per counted key press).
-      const dTyped = after.totalTyped - before.totalTyped;
-      const dCorrect = after.correctChars - before.correctChars;
-      if (dTyped !== 0 || dCorrect !== 0) {
-        const now = Date.now();
-        const s = sessionRef.current;
-        if (s.t0 === null) s.t0 = now;
-        s.events.push({
-          t: (now - s.t0) / 1000,
-          total: after.totalTyped,
-          correct: after.correctChars,
-          errs: dTyped > 0 ? Math.max(0, dTyped - Math.max(0, dCorrect)) : 0,
-        });
-      }
-
-      // Focus mode: while typing, the surrounding chrome (sidebar, header, links) fades out.
-      if (after.totalTyped > 0 && !after.finished) setFocusMode(true);
-    };
-
-    // Moving the mouse brings the chrome back until the next key press.
-    let lastX = -1;
-    let lastY = -1;
-    const handleMouseMove = (e: MouseEvent) => {
-      if (Math.abs(e.clientX - lastX) + Math.abs(e.clientY - lastY) > 12) setFocusMode(false);
-      lastX = e.clientX;
-      lastY = e.clientY;
-    };
-
-    document.addEventListener('keydown', handleGlobalKeyDown);
-    document.addEventListener('mousemove', handleMouseMove);
-    return () => {
-      document.removeEventListener('keydown', handleGlobalKeyDown);
-      document.removeEventListener('mousemove', handleMouseMove);
-      setFocusMode(false);
-    };
-  }, [engineActions]);
-
-  // ── Build the result (graph + summary) once, at the moment the test finishes ──
-  useEffect(() => {
-    if (phase !== 'finished') return;
-    setFocusMode(false);
-    const { t0, events } = sessionRef.current;
-    const snap = engineActions.getSnapshot();
-    const elapsed = t0 === null ? 0 : (Date.now() - t0) / 1000;
-    // A timed test that ran its full course is exactly its chosen duration long.
-    const timeTaken =
-      modeRef.current === 'timed' && elapsed > durationRef.current - 1 ? durationRef.current : Math.max(elapsed, 0.1);
-    const series = buildSeries(events, timeTaken);
-    let incorrect = 0;
-    for (let i = 0; i < passage.length; i++) if (store.getCharState(i) === 'incorrect') incorrect++;
-    setResult({
-      wpm: calcWpm(snap.correctChars, timeTaken),
-      accuracy: calcAccuracy(snap.correctChars, snap.totalTyped),
-      raw: calcWpm(snap.totalTyped, timeTaken),
-      consistency: consistencyOf(series.map((p) => p.burst)),
-      time: timeTaken,
-      correct: snap.correctChars,
-      incorrect,
-      testType: modeRef.current === 'timed' ? `time ${durationRef.current}` : 'passage',
-      testDetail: difficultyRef.current === 'easy' ? 'easy · words' : 'hard · paragraphs',
-      series,
+    if (loading || !passage || phase === 'finished') return;
+    areaRef.current?.load(toWords(passage), {
+      timed: modeRef.current === 'timed',
+      limitSeconds: durationRef.current,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase]);
+  }, [testKey, loading, passage]);
+
+  // ── Engine callbacks ───────────────────────────────────────────────────────
+  const onStart = useCallback(() => {
+    setPhase('running');
+    setFocusMode(true);
+  }, []);
+
+  const onTick = useCallback((seconds: number) => {
+    if (modeRef.current === 'timed') setRemainingSeconds(Math.max(0, durationRef.current - seconds));
+    else setElapsedSeconds(seconds);
+  }, []);
+
+  const onFinish = useCallback((log: MtEventLog) => {
+    setFocusMode(false);
+    setResult(
+      toPracticeResult(log, {
+        testType: modeRef.current === 'timed' ? `time ${durationRef.current}` : 'passage',
+        testDetail: difficultyRef.current === 'easy' ? 'easy · words' : 'hard · paragraphs',
+      }),
+    );
+    setPhase('finished');
+  }, []);
+
+  // Moving the mouse brings the chrome back until the next key press.
+  const onMouseMoved = useCallback(() => setFocusMode(false), []);
 
   // ── New test ──────────────────────────────────────────────────────────────
   const startNewTest = useCallback(
@@ -239,16 +173,15 @@ export default function PracticeEngine() {
       setMode(m);
       setDifficulty(d);
       setDuration(secs);
-      if (countdownRef.current) clearInterval(countdownRef.current);
-      timerStartedRef.current = false;
       setRemainingSeconds(secs);
-      sessionRef.current = { t0: null, events: [] };
+      setElapsedSeconds(0);
       setResult(null);
+      setPhase('idle');
       setFocusMode(false);
 
       const apply = (text: string) => {
         setPassage(text);
-        engineActions.reset(text);
+        setTestKey((k) => k + 1);
         setLoading(false);
       };
 
@@ -281,7 +214,7 @@ export default function PracticeEngine() {
       }
       apply(text);
     },
-    [passages, engineActions],
+    [passages],
   );
 
   const switchDifficulty = useCallback(
@@ -299,11 +232,58 @@ export default function PracticeEngine() {
     [startNewTest],
   );
 
+  // ── Restart shortcut: Tab, then Enter ─────────────────────────────────────
+  // Practice only. Tab "arms" the shortcut, the very next key decides: Enter restarts with the selected settings, any
+  // other key (or a click / losing focus) disarms. Enter alone does nothing. Tab is only intercepted while no control has
+  // keyboard focus (the page body / typing area), so normal Tab navigation between buttons keeps working.
+  const restartRef = useRef<() => void>(() => undefined);
+  restartRef.current = () => {
+    areaRef.current?.abort(); // stop the running clock now; the new text replaces everything via load()
+    startNewTest();
+  };
+  useEffect(() => {
+    let armed = false;
+    const isFormTarget = (t: EventTarget | null) =>
+      t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement ||
+      (t instanceof HTMLElement && t.isContentEditable);
+    const controlFocused = () => {
+      const a = document.activeElement;
+      return !!a && a !== document.body && a instanceof HTMLElement && /^(BUTTON|A|SUMMARY)$/.test(a.tagName);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || isFormTarget(e.target)) return;
+      if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (controlFocused()) { armed = false; return; } // keyboard user moving between controls
+        armed = true;
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Enter' && armed) {
+        armed = false;
+        e.preventDefault();
+        restartRef.current();
+        return;
+      }
+      if (e.key !== 'Shift' && e.key !== 'Control' && e.key !== 'Alt' && e.key !== 'Meta') armed = false;
+    };
+    const disarm = () => { armed = false; };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', disarm);
+    window.addEventListener('blur', disarm);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', disarm);
+      window.removeEventListener('blur', disarm);
+    };
+  }, []);
+  // A mouse click on a control must not leave it focused (that would make the shortcut look like keyboard navigation).
+  const releaseClickFocus = useCallback((e: React.MouseEvent) => {
+    if (e.detail > 0) (e.target as HTMLElement).closest('button')?.blur();
+  }, []);
+
   // ── Cleanup on unmount ────────────────────────────────────────────────────
   useEffect(() => {
-    return () => {
-      if (countdownRef.current) clearInterval(countdownRef.current);
-    };
+    return () => setFocusMode(false);
   }, []);
 
   // ── Render: error ─────────────────────────────────────────────────────────
@@ -338,15 +318,16 @@ export default function PracticeEngine() {
   }
 
   // ── Render: result screen ─────────────────────────────────────────────────
-  if (phase === 'finished' && !result) return <div className="h-64" />; // result is built in an effect right after finish
   if (phase === 'finished' && result) {
     return (
-      <PracticeResults
-        result={result}
-        timed={mode === 'timed'}
-        onNewTest={() => startNewTest()}
-        onSwitchMode={() => switchMode(mode === 'timed' ? 'passage' : 'timed')}
-      />
+      <div onClick={releaseClickFocus}>
+        <PracticeResults
+          result={result}
+          timed={mode === 'timed'}
+          onNewTest={() => startNewTest()}
+          onSwitchMode={() => switchMode(mode === 'timed' ? 'passage' : 'timed')}
+        />
+      </div>
     );
   }
 
@@ -360,7 +341,7 @@ export default function PracticeEngine() {
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-5" onClick={releaseClickFocus}>
       {/* Difficulty */}
       <div className="flex flex-col items-center gap-1.5" style={fade}>
         <div
@@ -428,6 +409,16 @@ export default function PracticeEngine() {
             <MdMenuBook size={13} />
             Passage
           </button>
+          <button
+            id="btn-mode-freewill"
+            onClick={onSelectFreeWill}
+            aria-pressed={false}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold uppercase tracking-wide transition-all"
+            style={{ background: 'transparent', color: 'rgba(255,255,255,0.4)' }}
+          >
+            <MdEdit size={13} />
+            Free Will
+          </button>
         </div>
 
         <button
@@ -443,39 +434,33 @@ export default function PracticeEngine() {
       </div>
 
       {/* Timer (the only live number while typing) */}
-      <TypingTimer store={store} timed={mode === 'timed'} remaining={remainingSeconds} />
+      <TypingTimer
+        value={mode === 'timed' ? Math.max(0, remainingSeconds) : elapsedSeconds}
+        warn={mode === 'timed' && typing && remainingSeconds <= 10}
+      />
 
       {/* Typing area */}
-      <div
-        ref={containerRef}
-        className="rounded-xl outline-none px-5 py-4 cursor-text"
-        style={{
-          background: 'rgba(0,0,0,0.35)',
-          border: `1px solid ${phase === 'running' ? 'rgba(226,183,20,0.35)' : 'rgba(255,255,255,0.08)'}`,
-          // Subtle ring when active
-          boxShadow: phase === 'running' ? '0 0 0 2px rgba(226,183,20,0.12)' : 'none',
-        }}
-        aria-label="Typing area — click here and start typing"
-      >
+      <div className="outline-none cursor-text" aria-label="Typing area — start typing">
         {/* Click-to-focus hint */}
-        <p 
-          className="text-xs text-white/30 mb-2 text-center select-none transition-opacity duration-200"
+        <p
+          className="text-xs text-white/30 mb-4 text-center select-none transition-opacity duration-200"
           style={{ opacity: phase === 'idle' ? 1 : 0 }}
         >
-          Click here and start typing
+          Start typing to begin
         </p>
-        <TypingTextRenderer
-          passage={passage}
-          store={store}
-          finished={false}
-          smoothCaret
+        <MtTypingArea
+          ref={areaRef}
+          onStart={onStart}
+          onTick={onTick}
+          onFinish={onFinish}
+          onMouseMoved={onMouseMoved}
         />
       </div>
 
       {/* Hint row */}
       <div className="flex items-center justify-between text-[11px] text-white/25 select-none" style={fade}>
         <span>
-          Backspace to correct · Space jumps to the next word
+          Backspace to correct · Space ends the word · Tab then Enter restarts
           {difficulty === 'easy' && (
             <>
               {' '}· Words:{' '}

@@ -9,12 +9,7 @@ import { createClient } from '@/lib/supabase/client';
 import type { User } from '@supabase/supabase-js';
 import CreateRoomLoader from '@/components/CreateRoomLoader';
 import AppSidebar from '@/components/AppSidebar';
-import { DURATION_OPTIONS, DEFAULT_DURATION, type Difficulty, type DurationSeconds } from '@/components/typing/textSources';
-
-const DIFFICULTY_LABEL: Record<Difficulty, string> = {
-  easy: 'Easy (random words)',
-  hard: 'Hard (paragraphs)',
-};
+import { DURATION_OPTIONS, DEFAULT_DURATION, DEFAULT_DIFFICULTY, DEFAULT_MATCH_DURATION, type Difficulty, type DurationSeconds } from '@/components/typing/textSources';
 
 // PostgREST says this when an RPC from a not-yet-applied migration is called.
 const isMissingFunction = (err: { code?: string; message?: string } | null) =>
@@ -25,10 +20,9 @@ export default function OneVsOnePage() {
   const [loading, setLoading] = useState(false);
   // Dedicated Create Room loading screen. Stays up until navigation or until creation fails.
   const [creating, setCreating] = useState(false);
-  const [difficulty, setDifficulty] = useState<Difficulty>('hard');
-  const [duration, setDuration] = useState<DurationSeconds>(DEFAULT_DURATION);
+  const [difficulty, setDifficulty] = useState<Difficulty>(DEFAULT_DIFFICULTY);
+  const [duration, setDuration] = useState<DurationSeconds>(DEFAULT_MATCH_DURATION);
   // Set when the typed room code belongs to a room whose difficulty differs from the selection.
-  const [mismatch, setMismatch] = useState<{ code: string; roomDifficulty: Difficulty; roomDuration: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [isInitializing, setIsInitializing] = useState(true);
@@ -156,7 +150,6 @@ export default function OneVsOnePage() {
   };
 
   const doJoin = (code: string) => {
-    setMismatch(null);
     void handleAuthAndExecute(async (currentUser) => {
       const displayName = currentUser?.user_metadata?.username || 'Guest';
 
@@ -173,6 +166,25 @@ export default function OneVsOnePage() {
     });
   };
 
+  /** Watch a live room without playing (up to 5 spectators per room). */
+  const handleWatchRoom = () => {
+    if (roomCode.length !== 4) {
+      setError('Room code must be 4 digits.');
+      return;
+    }
+    if (loading) return;
+    void handleAuthAndExecute(async (currentUser) => {
+      const displayName = currentUser?.user_metadata?.username || 'Spectator';
+      const { data, error } = await supabase.rpc('spectate_join', {
+        p_kind: '1v1',
+        p_room_code: roomCode,
+        p_display_name: displayName,
+      });
+      if (error) throw error;
+      if (data?.match_id) router.push(`/spectate/1v1/${data.match_id}?code=${roomCode}`);
+    });
+  };
+
   const handleJoinRoom = (e: React.FormEvent) => {
     e.preventDefault();
     if (roomCode.length !== 4) {
@@ -181,25 +193,14 @@ export default function OneVsOnePage() {
     }
     if (loading) return;
 
-    // The room's stored difficulty is authoritative. If it differs from the selection, say so
-    // and let the player decide before anything changes.
-    void handleAuthAndExecute(async () => {
-      const { data, error } = await supabase.rpc('get_room_difficulty', { p_room_code: roomCode });
-      if (error && !isMissingFunction(error)) throw error;
-
-      const roomDifficulty = data?.found ? (data.difficulty as Difficulty) : null;
-      const roomDuration: number = data?.found ? (data.duration_seconds ?? DEFAULT_DURATION) : DEFAULT_DURATION;
-      if (roomDifficulty && (roomDifficulty !== difficulty || roomDuration !== duration)) {
-        setMismatch({ code: roomCode, roomDifficulty, roomDuration });
-        return;
-      }
-      doJoin(roomCode);
-    });
+    // Joining never depends on the joiner's own selection: the room's settings are fixed by its creator.
+    doJoin(roomCode);
   };
 
   if (isInitializing) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-black text-white">
+        <link rel="preload" as="image" href="/wallpapers/1v1_v2.png" />
         <div className="h-6 w-6 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
       </main>
     );
@@ -208,8 +209,11 @@ export default function OneVsOnePage() {
   return (
     <main
       className="relative flex min-h-screen w-full items-center justify-center bg-cover bg-center bg-no-repeat pl-[72px] md:pl-48"
-      style={{ backgroundImage: "url('/wallpapers/1v1_v2.png'), url('/wallpapers/1v1_new.png')" }}
+      // One wallpaper only, over a near-black base: the old red/blue fish (1v1_new.png) used to be a second background
+      // layer and showed through while the large 1v1_v2.png was still loading.
+      style={{ backgroundColor: '#050505', backgroundImage: "url('/wallpapers/1v1_v2.png')" }}
     >
+      <link rel="preload" as="image" href="/wallpapers/1v1_v2.png" />
       <AppSidebar />
       {creating && <CreateRoomLoader />}
 
@@ -270,8 +274,7 @@ export default function OneVsOnePage() {
                 id={`btn-1v1-difficulty-${d}`}
                 onClick={() => {
                   setDifficulty(d);
-                  setMismatch(null);
-                }}
+                              }}
                 aria-pressed={difficulty === d}
                 className="flex flex-1 flex-col items-center px-3 py-2 transition-all"
                 style={{
@@ -301,8 +304,7 @@ export default function OneVsOnePage() {
                 id={`btn-1v1-duration-${d}`}
                 onClick={() => {
                   setDuration(d);
-                  setMismatch(null);
-                }}
+                              }}
                 aria-pressed={duration === d}
                 className="flex-1 px-3 py-2 text-xs font-black tracking-widest transition-all"
                 style={{
@@ -349,39 +351,17 @@ export default function OneVsOnePage() {
             >
               Join
             </button>
+            <button
+              type="button"
+              onClick={handleWatchRoom}
+              disabled={loading || roomCode.length !== 4}
+              title="Watch this room without playing"
+              className="rounded-xl border border-white/10 bg-black/40 px-4 py-3 text-sm font-bold text-white/70 transition-all hover:bg-black/70 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Watch
+            </button>
           </form>
 
-          {mismatch && (
-            <div
-              role="alert"
-              className="w-full rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-left text-sm text-amber-100"
-            >
-              <p className="font-bold">
-                Room {mismatch.code} uses {DIFFICULTY_LABEL[mismatch.roomDifficulty]}, {mismatch.roomDuration}s.
-              </p>
-              <p className="mt-1 text-xs text-amber-100/70">
-                You selected {DIFFICULTY_LABEL[difficulty]}, {duration}s. A room&apos;s settings are fixed by its creator,
-                so you would play {DIFFICULTY_LABEL[mismatch.roomDifficulty]}, {mismatch.roomDuration}s.
-              </p>
-              <div className="mt-3 flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => doJoin(mismatch.code)}
-                  disabled={loading}
-                  className="flex-1 rounded-lg border border-white/15 bg-black/80 py-2 text-xs font-bold text-white hover:bg-black disabled:opacity-50"
-                >
-                  Join this room
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMismatch(null)}
-                  className="flex-1 rounded-lg border border-white/10 bg-white/10 py-2 text-xs font-bold text-white hover:bg-white/20"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
         </div>
 
         {(!user || user.is_anonymous) && (

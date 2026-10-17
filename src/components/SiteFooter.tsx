@@ -13,33 +13,15 @@ export default function SiteFooter() {
         <span aria-hidden="true">·</span>
         <span>Version {VERSION}</span>
         <span aria-hidden="true">·</span>
-        <a
-          href="https://www.linkedin.com/in/abhinabapaul1234/"
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="LinkedIn"
-          className="text-white/50 transition hover:text-white"
-        >
+        {/* Display only: the icons and the Portfolio label intentionally do not link anywhere. */}
+        <span role="img" aria-label="LinkedIn" className="text-white/50">
           <FaLinkedin size={15} />
-        </a>
-        <a
-          href="https://github.com/abhipaul1234"
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="GitHub"
-          className="text-white/50 transition hover:text-white"
-        >
+        </span>
+        <span role="img" aria-label="GitHub" className="text-white/50">
           <FaGithub size={15} />
-        </a>
+        </span>
         <span aria-hidden="true">·</span>
-        <a
-          href="https://abhinabapaul.vercel.app/"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="font-medium text-white/60 transition hover:text-white"
-        >
-          Portfolio
-        </a>
+        <span className="font-medium text-white/60">Portfolio</span>
       </div>
     </footer>
   );

@@ -27,14 +27,22 @@ export const WORDFREQ_ATTRIBUTION = {
 export const EASY_TEXT_LENGTH = 1500;
 
 /** Selectable round lengths (seconds), used by Practice, 1v1 and team battles. */
-export const DURATION_OPTIONS = [30, 60, 90, 120] as const;
+export const DURATION_OPTIONS = [10, 15, 30, 60, 90, 120] as const;
 export type DurationSeconds = (typeof DURATION_OPTIONS)[number];
+/** Reference round length: the Easy text length (EASY_TEXT_LENGTH) is defined for it. Not the UI default. */
 export const DEFAULT_DURATION: DurationSeconds = 60;
+/** Default selection in Practice, 1v1, 2v2 and 1v2. */
+export const DEFAULT_MATCH_DURATION: DurationSeconds = 30;
+/** Default difficulty in Practice, 1v1, 2v2 and 1v2. */
+export const DEFAULT_DIFFICULTY: Difficulty = 'easy';
+/** Round lengths offered by Free Will (unchanged by the 10 s / 15 s additions). */
+export const FREE_WILL_DURATION_OPTIONS = [30, 60, 90, 120] as const;
 
 /** Easy text length scales with the round so long rounds do not run out of text (60 s keeps 1500). */
 export function easyLengthFor(durationSeconds?: number | null): number {
   const d = durationSeconds && durationSeconds > 0 ? durationSeconds : DEFAULT_DURATION;
-  return Math.round(d * (EASY_TEXT_LENGTH / DEFAULT_DURATION));
+  // never shorter than 400 characters: a 10 s round at 350 WPM is ~290 characters
+  return Math.max(400, Math.round(d * (EASY_TEXT_LENGTH / DEFAULT_DURATION)));
 }
 
 const DATASET_URL = '/datasets/wordfreq-en-25000-log.json';

@@ -7,7 +7,7 @@ import { MdArrowBack, MdGroup } from 'react-icons/md';
 import { createClient } from '@/lib/supabase/client';
 import CreateRoomLoader from '@/components/CreateRoomLoader';
 import AppSidebar from '@/components/AppSidebar';
-import { DURATION_OPTIONS, DEFAULT_DURATION, type DurationSeconds } from '@/components/typing/textSources';
+import { DURATION_OPTIONS, DEFAULT_DIFFICULTY, DEFAULT_MATCH_DURATION, type DurationSeconds } from '@/components/typing/textSources';
 
 type Mode = '2v2' | '1v2';
 type Difficulty = 'easy' | 'hard';
@@ -23,8 +23,8 @@ export default function TeamBattleClient() {
   const supabase = useMemo(() => createClient(), []);
 
   const [mode, setMode] = useState<Mode>('2v2');
-  const [difficulty, setDifficulty] = useState<Difficulty>('hard');
-  const [duration, setDuration] = useState<DurationSeconds>(DEFAULT_DURATION);
+  const [difficulty, setDifficulty] = useState<Difficulty>(DEFAULT_DIFFICULTY);
+  const [duration, setDuration] = useState<DurationSeconds>(DEFAULT_MATCH_DURATION);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -84,6 +84,26 @@ export default function TeamBattleClient() {
       router.push(`/2v2/lobby/${data.match_id}`);
     } catch (e: any) {
       setError(e?.message || 'Could not join the room.');
+      setBusy(false);
+    }
+  };
+
+  /** Watch a live room without playing (up to 5 spectators per room). */
+  const watch = async () => {
+    if (busy) return;
+    if (!/^\d{4}$/.test(code)) {
+      setError('Room code must be 4 digits.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const name = await ensureIdentity();
+      const { data, error: e } = await supabase.rpc('spectate_join', { p_kind: 'team', p_room_code: code, p_display_name: name });
+      if (e) throw e;
+      router.push(`/spectate/team/${data.match_id}?code=${code}`);
+    } catch (e: any) {
+      setError(e?.message || 'Could not open the room as a spectator.');
       setBusy(false);
     }
   };
@@ -229,6 +249,16 @@ export default function TeamBattleClient() {
             className="rounded-xl border border-white/15 bg-black/70 px-6 py-3 font-bold text-white transition hover:bg-black/90 disabled:opacity-50"
           >
             Join
+          </button>
+          <button
+            id="btn-team-watch"
+            type="button"
+            onClick={() => void watch()}
+            disabled={busy || code.length !== 4}
+            title="Watch this room without playing"
+            className="rounded-xl border border-white/10 bg-black/40 px-4 py-3 text-sm font-bold text-white/70 transition hover:bg-black/70 disabled:opacity-50"
+          >
+            Watch
           </button>
         </form>
       </div>
